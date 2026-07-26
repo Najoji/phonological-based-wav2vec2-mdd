@@ -80,6 +80,66 @@ def get_index_to_label_mapping(vocab_path="vocab.json"):
             
     return index_to_label
 
+def convert_ipa_to_arpabet(ipa_string):
+    """
+    Converts a continuous IPA string into a list of ARPAbet-like phones compatible 
+    with phonological_attributes_v12.csv.
+    
+    Args:
+        ipa_string (str): Human-annotated IPA string (e.g., from KoelLabs L2Arctic).
+        
+    Returns:
+        tuple: (converted_phones, unsupported_symbols)
+               converted_phones is a list of valid CSV phone strings.
+               unsupported_symbols is a list of IPA characters that could not be mapped.
+    """
+    # 1. Remove stress markers and spaces
+    ipa_string = ipa_string.replace('ˈ', '').replace('ˌ', '').replace(' ', '')
+    
+    # 2. Multi-character mappings (digraphs) first
+    digraphs = {
+        'tʃ': 'ch',
+        'dʒ': 'jh',
+        'aɪ': 'ay',
+        'aʊ': 'aw',
+        'ɔɪ': 'oy',
+        'eɪ': 'ey',
+        'oʊ': 'ow'
+    }
+    
+    # 3. Single-character mappings
+    monographs = {
+        # Consonants
+        'b': 'b', 'd': 'd', 'f': 'f', 'h': 'hh', 'k': 'k',
+        'l': 'l', 'm': 'm', 'n': 'n', 'p': 'p', 's': 's',
+        't': 't', 'v': 'v', 'w': 'w', 'z': 'z', 'ð': 'dh',
+        'ŋ': 'ng', 'ɹ': 'r', 'ʃ': 'sh', 'ʒ': 'zh', 'θ': 'th',
+        'j': 'y', 'ɡ': 'g', 'ɾ': 'dx',
+        
+        # Vowels
+        'æ': 'ae', 'ɑ': 'aa', 'ɔ': 'ao', 'ɛ': 'eh', 'ɝ': 'er',
+        'ɪ': 'ih', 'i': 'iy', 'ʊ': 'uh', 'u': 'uw', 
+        'ə': 'ah', 'ʌ': 'ah' # Both schwa and wedge map to ah
+    }
+    
+    converted_phones = []
+    unsupported_symbols = []
+    
+    i = 0
+    while i < len(ipa_string):
+        # Look ahead for digraphs
+        if i + 1 < len(ipa_string) and ipa_string[i:i+2] in digraphs:
+            converted_phones.append(digraphs[ipa_string[i:i+2]])
+            i += 2
+        elif ipa_string[i] in monographs:
+            converted_phones.append(monographs[ipa_string[i]])
+            i += 1
+        else:
+            unsupported_symbols.append(ipa_string[i])
+            i += 1
+            
+    return converted_phones, unsupported_symbols
+
 def generate_feature_targets(phoneme_sequence, phoneme_mapping):
     """
     Converts a sequence of phonemes (e.g., a word or sentence) into 35 parallel sequences.
@@ -109,93 +169,60 @@ def generate_feature_targets(phoneme_sequence, phoneme_mapping):
     return target_sequences
 
 
-def extract_phonemes_from_sample(sample):
-    """
-    Extracts the phoneme sequence from the Hugging Face dataset sample.
-    Since 'NathanRoll/l2-arctic-dataset' only provides the text transcript
-    and NOT the original TextGrid phonemes, we fallback to using a G2P 
-    (Grapheme-to-Phoneme) library to estimate the phonemes for demonstration.
-    """
-    transcript = sample.get("transcript", "")
-    print(f"Dataset Transcript: {transcript}")
-    
-    try:
-        import nltk
-        try:
-            nltk.data.find('taggers/averaged_perceptron_tagger_eng')
-        except LookupError:
-            nltk.download('averaged_perceptron_tagger_eng')
-        
-        from g2p_en import G2p
-        g2p = G2p()
-        # g2p returns a list of uppercase ARPAbet phonemes and punctuation.
-        raw_phonemes = g2p(transcript)
-        return raw_phonemes
-    except ImportError:
-        raise ImportError("Please install g2p_en using: pip install g2p_en")
-
-def normalize_phoneme(phone):
-    """
-    Normalizes uppercase ARPAbet with stress markers (e.g., 'AH0') 
-    to lowercase without stress (e.g., 'ah') to match the CSV mapping.
-    """
-    import re
-    # Remove numbers (stress markers)
-    phone = re.sub(r'\d+', '', phone)
-    # Convert to lowercase
-    return phone.lower().strip()
-
-def validate_phonemes(phoneme_sequence, mapping):
-    """
-    Validates that every phoneme exists in the mapping.
-    Filters out spaces and punctuation from the G2P output.
-    """
-    valid_phonemes = []
-    missing_phonemes = set()
-    
-    for p in phoneme_sequence:
-        norm_p = normalize_phoneme(p)
-        # Skip punctuation/spaces
-        if not norm_p.isalpha():
-            continue
-            
-        if norm_p in mapping:
-            valid_phonemes.append(norm_p)
-        else:
-            missing_phonemes.add(norm_p)
-            
-    if missing_phonemes:
-        print(f"WARNING: The following phonemes are missing from the CSV mapping: {missing_phonemes}")
-        
-    return valid_phonemes
-
 # ==========================================
 # TEST AND DEMONSTRATION
 # ==========================================
 if __name__ == "__main__":
+    import sys
+    sys.stdout.reconfigure(encoding='utf-8')
+    
     print("--- 1. Loading Mapping ---")
     mapping = load_phoneme_mapping("phonological_attributes_v12.csv")
     print(f"Loaded mapping for {len(mapping)} phonemes (including 'sil').")
     
-    print("\n--- 2. Defining 71 Output Indices ---")
-    idx_map = get_index_to_label_mapping()
-    # Print the first few and the last few to verify
-    for i in range(4):
-        print(f"Index {i:2d} -> {idx_map[i]}")
-    print("...")
-    for i in range(68, 71):
-        print(f"Index {i:2d} -> {idx_map[i]}")
+    print("\n--- 2. Streaming Real KoelLabs L2Arctic Samples ---")
+    from datasets import load_dataset
+    try:
+        # NOTE: Using token=True for testing (uses your Hugging Face login)
+        dataset = load_dataset('KoelLabs/L2Arctic', split='scripted', streaming=True, token=True)
         
-    print("\n--- 3. Testing Target Generation ---")
-    # Using the word "bat" -> phonemes: B, AE, T
-    test_phonemes = ["b", "ae", "t"]
-    print(f"Input Phoneme Sequence: {test_phonemes}\n")
-    
-    targets = generate_feature_targets(test_phonemes, mapping)
-    
-    print("Feature Targets (Parallel Sequences):")
-    # Print all 35 features cleanly
-    for feat in FEATURE_GROUPS:
-        # e.g. voiced: ['+', '+', '-']
-        seq_str = " ".join(targets[feat])
-        print(f"{feat:15s}: {seq_str}")
+        # Test on 3 samples
+        sample_iter = iter(dataset)
+        for i in range(3):
+            sample = next(sample_iter)
+            human_ipa = sample.get('ipa', '')
+            
+            print(f"\n[Test Sample {i+1}]")
+            print(f"Human IPA: {human_ipa}")
+            
+            # 1. Convert IPA to ARPAbet
+            converted_phones, unsupported = convert_ipa_to_arpabet(human_ipa)
+            print(f"Converted phones: {converted_phones}")
+            print(f"Unsupported IPA symbols: {unsupported}")
+            
+            # 2. Validate against CSV
+            is_valid = True
+            for phone in converted_phones:
+                if phone not in mapping:
+                    is_valid = False
+                    print(f"  -> INVALID phone found: {phone}")
+                    
+            print(f"All converted phones valid in CSV: {is_valid}")
+            
+            # 3. Generate targets ONLY if valid and fully supported
+            if is_valid and not unsupported:
+                print("\n  -> Generating Targets for this valid sequence...")
+                targets = generate_feature_targets(converted_phones, mapping)
+                
+                print("  Feature Targets (Parallel Sequences) - showing first 5 features:")
+                # Just show the first 5 features so it doesn't spam the console
+                features_to_print = FEATURE_GROUPS[:5]
+                for feat in features_to_print:
+                    seq_str = " ".join(targets[feat])
+                    print(f"    {feat:10s}: {seq_str}")
+            else:
+                print("\n  -> Skipping target generation due to invalid/unsupported symbols.")
+
+    except Exception as e:
+        print("Dataset Load Error:", e)
+

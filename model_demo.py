@@ -1,3 +1,6 @@
+import sys
+sys.stdout.reconfigure(encoding='utf-8')
+
 import torch
 import torch.nn as nn
 import torchaudio
@@ -97,8 +100,9 @@ def main():
     from datasets import load_dataset, Audio
     
     # Load dataset in streaming mode so we don't have to download the whole thing
-    print("Loading NathanRoll/l2-arctic-dataset (streaming)...")
-    ds = load_dataset("NathanRoll/l2-arctic-dataset", split="train", streaming=True)
+    print("Loading KoelLabs/L2Arctic (streaming)...")
+    # We use token=True to automatically use your Hugging Face login or HF_TOKEN env variable
+    ds = load_dataset("KoelLabs/L2Arctic", split="scripted", streaming=True, token=True)
     # Resample on the fly to 16000Hz expected by wav2vec2
     ds = ds.cast_column("audio", Audio(sampling_rate=target_sample_rate))
     
@@ -140,36 +144,50 @@ def main():
     print("  - Classes: 71 (Our phonological features + CTC blank)")
     
     # ---------------------------------------------------------
-    # TARGET GENERATION (SCTC-SB)
+    # TARGET GENERATION CHECK
     # ---------------------------------------------------------
-    print("\n--- Target Generation ---")
+    print("\n--- Target Generation from Human IPA ---")
+    human_ipa = first_item.get("ipa", "")
+    print(f"Dataset Text: {first_item.get('text', '')}")
+    print(f"Human IPA: {human_ipa}")
+    
+    if not human_ipa:
+        print("[STOP] No IPA found in this sample.")
+        return
+        
     from target_generation import (
         load_phoneme_mapping,
-        extract_phonemes_from_sample,
-        validate_phonemes,
+        convert_ipa_to_arpabet,
         generate_feature_targets
     )
     
     # 1. Load the CSV mapping
     mapping = load_phoneme_mapping("phonological_attributes_v12.csv")
     
-    # 2. Extract phonemes from the SAME sample we just fed to the model
-    # (Since this dataset doesn't have a 'phonemes' column, we use g2p_en on the transcript)
-    raw_phonemes = extract_phonemes_from_sample(first_item)
+    # 2. Convert IPA to ARPAbet
+    converted_phones, unsupported = convert_ipa_to_arpabet(human_ipa)
+    print(f"Converted phones: {converted_phones}")
     
-    # 3. Normalize (remove stress markers) and validate against our CSV
-    valid_phonemes = validate_phonemes(raw_phonemes, mapping)
+    if unsupported:
+        print(f"Unsupported IPA symbols found: {unsupported}")
+        print("[STOP] Cannot generate targets with unsupported symbols.")
+        return
+        
+    # 3. Generate the 35 parallel feature targets
+    targets = generate_feature_targets(converted_phones, mapping)
     
-    print(f"\nExtracted Phoneme Sequence ({len(valid_phonemes)} phonemes):")
-    print(valid_phonemes)
+    print("\n--- Complete Phonological Feature Table ---")
+    # Determine the column width (at least 3 characters to fit the phoneme names comfortably)
+    col_width = 4
     
-    # 4. Generate the 35 parallel feature targets
-    targets = generate_feature_targets(valid_phonemes, mapping)
+    # Print header (phoneme names as columns)
+    header = f"{'Feature':15s} " + "".join(f"{p:<{col_width}s}" for p in converted_phones)
+    print(header)
     
-    print("\n--- Example Feature Targets (First 5 features, first 15 phonemes) ---")
-    features_to_print = list(targets.keys())[:5]
-    for feat in features_to_print:
-        print(f"{feat:15s}: {' '.join(targets[feat][:15])}")
+    # Print each of the 35 features
+    for feat in targets.keys():
+        row_vals = "".join(f"{val:<{col_width}s}" for val in targets[feat])
+        print(f"{feat:15s} {row_vals}")
     
     # ---------------------------------------------------------
     # FUTURE WORK: SCTC-SB LOSS CALCULATION
@@ -177,7 +195,7 @@ def main():
     print("\n--- Final Pipeline Data for SCTC-SB ---")
     print("These are the two components that will be passed to your teammate's SCTC-SB loss:")
     print(f"1. Model Logits Shape: {logits.shape} (batch_size, time_steps, 71)")
-    print(f"2. Target Features: 35 parallel sequences, each with length {len(valid_phonemes)}")
+    print(f"2. Target Features: 35 parallel sequences, each with length {len(converted_phones)}")
 
 if __name__ == "__main__":
     main()
