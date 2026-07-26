@@ -1,0 +1,183 @@
+import torch
+import torch.nn as nn
+import torchaudio
+from transformers import Wav2Vec2Processor, Wav2Vec2Model
+
+# ==========================================
+# 1. MODEL ARCHITECTURE
+# ==========================================
+class MispronunciationModel(nn.Module):
+    def __init__(self, pretrained_model_name="facebook/wav2vec2-base"):
+        """
+        Initializes the custom model.
+        
+        Args:
+            pretrained_model_name: The Hugging Face model string for the pretrained wav2vec2.
+        """
+        super().__init__()
+        
+        # We use Wav2Vec2Model (not ForCTC) because we want the raw hidden states 
+        # before any classification head. This allows us to build our own.
+        print(f"Loading pretrained Wav2Vec2 model: {pretrained_model_name}")
+        self.wav2vec2 = Wav2Vec2Model.from_pretrained(pretrained_model_name)
+        
+        # Freeze wav2vec2 feature encoder to save memory and avoid catastrophic forgetting
+        # (Often in fine-tuning, the convolutional feature extractor is frozen)
+        self.wav2vec2.freeze_feature_encoder()
+        
+        # The hidden size is typically 768 for the 'base' model.
+        hidden_size = self.wav2vec2.config.hidden_size
+        
+        # 71 outputs = (35 phonological features * 2 states) + 1 CTC blank
+        num_classes = 71
+        
+        # Linear layer: Maps the high-dimensional hidden representation (768) 
+        # to our target number of classes (71).
+        print(f"Initializing linear layer: {hidden_size} -> {num_classes}")
+        self.classifier = nn.Linear(hidden_size, num_classes)
+
+    def forward(self, input_values, attention_mask=None):
+        """
+        Passes the input through the model.
+        
+        Args:
+            input_values: Preprocessed speech waveform (tensor).
+            attention_mask: Mask to ignore padded regions (tensor).
+            
+        Returns:
+            logits: Unnormalized predictions of shape [batch_size, time_steps, 71]
+        """
+        # 1. Pass the inputs to wav2vec2
+        outputs = self.wav2vec2(
+            input_values=input_values,
+            attention_mask=attention_mask
+        )
+        
+        # 2. Extract the hidden representation
+        # 'last_hidden_state' has shape: [batch_size, time_steps, hidden_size]
+        hidden_states = outputs.last_hidden_state
+        print(f"Shape of wav2vec2 hidden representation: {hidden_states.shape}")
+        
+        # 3. Pass the hidden states through our linear classification layer
+        # The linear layer operates on the last dimension.
+        # Shape goes from [batch_size, time_steps, hidden_size] -> [batch_size, time_steps, 71]
+        logits = self.classifier(hidden_states)
+        print(f"Shape of final logits: {logits.shape}")
+        
+        return logits
+
+# ==========================================
+# 2. DATA PROCESSING & EXECUTION
+# ==========================================
+def main():
+    print("--- Starting Mispronunciation Detection Architecture Demo ---")
+    
+    # Choose the standard base model
+    model_name = "facebook/wav2vec2-base"
+    
+    # The processor handles converting raw audio into the normalized format 
+    # expected by the wav2vec2 model.
+    print("Loading processor...")
+    processor = Wav2Vec2Processor.from_pretrained(model_name)
+    
+    # Initialize our custom model
+    model = MispronunciationModel(pretrained_model_name=model_name)
+    
+    # ---------------------------------------------------------
+    # AUDIO LOADING (Simulated or Real)
+    # ---------------------------------------------------------
+    # We will simulate 2 seconds of audio at 16,000 Hz (the sample rate wav2vec2 requires).
+    # If you have a real file, you would use:
+    # waveform, sample_rate = torchaudio.load("your_audio.wav")
+    # If sample_rate != 16000, you'd resample it using torchaudio.transforms.Resample
+    
+    target_sample_rate = 16000
+    
+    print("\n--- Loading Real Audio Input from L2 Arctic ---")
+    from datasets import load_dataset, Audio
+    
+    # Load dataset in streaming mode so we don't have to download the whole thing
+    print("Loading NathanRoll/l2-arctic-dataset (streaming)...")
+    ds = load_dataset("NathanRoll/l2-arctic-dataset", split="train", streaming=True)
+    # Resample on the fly to 16000Hz expected by wav2vec2
+    ds = ds.cast_column("audio", Audio(sampling_rate=target_sample_rate))
+    
+    # Get the first item
+    first_item = next(iter(ds))
+    audio_array = first_item["audio"]["array"]
+    
+    # Create a PyTorch tensor and add a batch dimension (shape: [1, sequence_length])
+    raw_audio = torch.tensor(audio_array).unsqueeze(0).float()
+    print(f"Loaded real audio tensor shape: {raw_audio.shape} (1 channel, {raw_audio.shape[1]} samples)")
+    
+    # ---------------------------------------------------------
+    # PREPROCESSING
+    # ---------------------------------------------------------
+    # The processor expects a 1D array per batch item.
+    # It performs zero-mean, unit-variance normalization.
+    print("\n--- Preprocessing ---")
+    processed_inputs = processor(
+        raw_audio.squeeze().numpy(), # Convert to 1D numpy array
+        sampling_rate=target_sample_rate,
+        return_tensors="pt",         # Return PyTorch tensors
+        padding=True
+    )
+    
+    input_values = processed_inputs.input_values
+    print(f"Preprocessed 'input_values' shape: {input_values.shape} [batch_size, sequence_length]")
+    
+    # ---------------------------------------------------------
+    # FORWARD PASS
+    # ---------------------------------------------------------
+    print("\n--- Forward Pass ---")
+    # Pass the preprocessed audio through our model
+    logits = model(input_values=input_values)
+    
+    print("\n--- Summary of Output ---")
+    print(f"The final logits shape is: {logits.shape}")
+    print("  - Batch Size: 1 (We processed 1 audio file)")
+    print(f"  - Time Steps: {logits.shape[1]}")
+    print("  - Classes: 71 (Our phonological features + CTC blank)")
+    
+    # ---------------------------------------------------------
+    # TARGET GENERATION (SCTC-SB)
+    # ---------------------------------------------------------
+    print("\n--- Target Generation ---")
+    from target_generation import (
+        load_phoneme_mapping,
+        extract_phonemes_from_sample,
+        validate_phonemes,
+        generate_feature_targets
+    )
+    
+    # 1. Load the CSV mapping
+    mapping = load_phoneme_mapping("phonological_attributes_v12.csv")
+    
+    # 2. Extract phonemes from the SAME sample we just fed to the model
+    # (Since this dataset doesn't have a 'phonemes' column, we use g2p_en on the transcript)
+    raw_phonemes = extract_phonemes_from_sample(first_item)
+    
+    # 3. Normalize (remove stress markers) and validate against our CSV
+    valid_phonemes = validate_phonemes(raw_phonemes, mapping)
+    
+    print(f"\nExtracted Phoneme Sequence ({len(valid_phonemes)} phonemes):")
+    print(valid_phonemes)
+    
+    # 4. Generate the 35 parallel feature targets
+    targets = generate_feature_targets(valid_phonemes, mapping)
+    
+    print("\n--- Example Feature Targets (First 5 features, first 15 phonemes) ---")
+    features_to_print = list(targets.keys())[:5]
+    for feat in features_to_print:
+        print(f"{feat:15s}: {' '.join(targets[feat][:15])}")
+    
+    # ---------------------------------------------------------
+    # FUTURE WORK: SCTC-SB LOSS CALCULATION
+    # ---------------------------------------------------------
+    print("\n--- Final Pipeline Data for SCTC-SB ---")
+    print("These are the two components that will be passed to your teammate's SCTC-SB loss:")
+    print(f"1. Model Logits Shape: {logits.shape} (batch_size, time_steps, 71)")
+    print(f"2. Target Features: 35 parallel sequences, each with length {len(valid_phonemes)}")
+
+if __name__ == "__main__":
+    main()
