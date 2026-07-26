@@ -51,25 +51,33 @@ def load_phoneme_mapping(csv_path="phonological_attributes_v12.csv"):
             
     return phoneme_to_features
 
-def get_index_to_label_mapping():
+import json
+
+def get_index_to_label_mapping(vocab_path="vocab.json"):
     """
-    Creates the mapping from the 71 linear layer indices to the feature labels.
+    Creates the mapping from the 71 linear layer indices to the feature labels,
+    exactly matching the author's original vocab.json:
+    0 = <pad> (CTC Blank)
+    1-35 = negative (n_*) features
+    36-70 = positive (p_*) features
     
-    Why 71 indices?
-    - We have 35 features. Each feature has a positive node and a negative node (35 * 2 = 70).
-    - We also need 1 extra node for the "CTC Blank" (index 70).
-    
-    This function pairs every even index with a '+' feature and every odd index with a '-' feature,
-    ensuring our targets exactly match the order of the model's output logits.
+    Returns:
+        dict: mapping index (int) -> label (str)
     """
     index_to_label = {}
-    idx = 0
-    for feat in FEATURE_GROUPS:
-        index_to_label[idx] = f"+{feat}"      # Positive state index
-        index_to_label[idx + 1] = f"-{feat}"  # Negative state index
-        idx += 2
+    with open(vocab_path, 'r', encoding='utf-8') as f:
+        vocab = json.load(f)
         
-    index_to_label[70] = "<CTC_BLANK>"
+    for label, idx in vocab.items():
+        if label == "<pad>":
+            index_to_label[idx] = "<CTC_BLANK>"
+        elif label.startswith("p_"):
+            # Map p_feature to +feature
+            index_to_label[idx] = "+" + label[2:]
+        elif label.startswith("n_"):
+            # Map n_feature to -feature
+            index_to_label[idx] = "-" + label[2:]
+            
     return index_to_label
 
 def generate_feature_targets(phoneme_sequence, phoneme_mapping):
