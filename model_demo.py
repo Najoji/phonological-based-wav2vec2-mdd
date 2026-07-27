@@ -190,12 +190,37 @@ def main():
         print(f"{feat:15s} {row_vals}")
     
     # ---------------------------------------------------------
-    # FUTURE WORK: SCTC-SB LOSS CALCULATION
+    # SCTC-SB LOSS CALCULATION
     # ---------------------------------------------------------
-    print("\n--- Final Pipeline Data for SCTC-SB ---")
-    print("These are the two components that will be passed to your teammate's SCTC-SB loss:")
-    print(f"1. Model Logits Shape: {logits.shape} (batch_size, time_steps, 71)")
-    print(f"2. Target Features: 35 parallel sequences, each with length {len(converted_phones)}")
+    print("\n--- SCTC-SB Loss Computation ---")
+    from sctc_sb_loss import SCTCSBLoss
+    from target_generation import FEATURE_GROUPS
+    
+    criterion = SCTCSBLoss(vocab_path="vocab.json", feature_groups=FEATURE_GROUPS)
+    
+    # Input lengths for CTC are the time dimensions for each item in the batch
+    # Since batch size is 1 here, input_lengths is [logits.shape[1]]
+    input_lengths = torch.tensor([logits.shape[1]], dtype=torch.long)
+    
+    total_loss, individual_losses = criterion(logits, targets, input_lengths)
+    
+    print(f"Total SCTC-SB Loss: {total_loss.item():.4f}")
+    
+    print("\nExample individual CTC losses:")
+    for feat in list(targets.keys())[:5]:
+        print(f"  {feat:15s} : {individual_losses[feat]:.4f}")
+        
+    print("\n--- Sanity Check: Backward Pass ---")
+    # To run backward, the model parameters must require gradients.
+    # Wav2vec2 parameters usually require grad unless frozen, and our classifier does.
+    # We just run backward to verify there are no graph breaks.
+    total_loss.backward()
+    
+    if model.classifier.weight.grad is not None:
+        print("[SUCCESS] Backward pass completed! Classifier gradients exist.")
+        print(f"Classifier weight gradient shape: {model.classifier.weight.grad.shape}")
+    else:
+        print("[ERROR] Gradients failed to propagate to the classifier.")
 
 if __name__ == "__main__":
     main()
