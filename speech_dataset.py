@@ -1,5 +1,6 @@
 import csv
 import torch
+import torchaudio.functional as F
 from torch.utils.data import Dataset
 import soundfile as sf
 import os
@@ -80,12 +81,14 @@ class SpeechDataset(Dataset):
         # Load audio using soundfile (returns float64 by default, cast to float32)
         waveform, sample_rate = sf.read(audio_path, dtype='float32')
         
-        if sample_rate != 16000:
-            raise ValueError(f"Expected 16kHz audio, got {sample_rate}Hz in {audio_path}")
-            
         # If stereo, take first channel
         if len(waveform.shape) > 1:
             waveform = waveform[:, 0]
+            
+        if sample_rate != 16000:
+            waveform_tensor = torch.from_numpy(waveform)
+            waveform_tensor = F.resample(waveform_tensor, orig_freq=sample_rate, new_freq=16000)
+            waveform = waveform_tensor.numpy()
             
         return {
             'utterance_id': sample['utterance_id'],
