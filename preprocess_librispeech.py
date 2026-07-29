@@ -12,13 +12,28 @@ except ImportError:
 
 def find_librispeech_data(root_dir):
     """
-    Recursively finds all .flac and .trans.txt files in the given directory.
-    Returns lists of paths to audio files and transcript files.
+    Recursively finds all .flac and .wav files in the given directory.
+    Finds transcripts from either standard .trans.txt files or a single parent-level split transcript.
     """
     root_path = Path(root_dir)
-    audio_files = list(root_path.rglob("*.flac"))
+    audio_files = list(root_path.rglob("*.flac")) + list(root_path.rglob("*.wav"))
+    
     transcript_files = list(root_path.rglob("*.trans.txt"))
-    return audio_files, transcript_files
+    transcript_msg = ""
+    
+    if len(transcript_files) > 0:
+        transcript_msg = "Detected standard LibriSpeech .trans.txt files"
+    else:
+        # Check for IIITH server layout (e.g. dev-clean_transcript.txt in parent dir)
+        split_name = root_path.name
+        parent_transcript = root_path.parent / f"{split_name}_transcript.txt"
+        if parent_transcript.exists():
+            transcript_files.append(parent_transcript)
+            transcript_msg = f"Detected IIITH split transcript:\n{parent_transcript}"
+        else:
+            transcript_msg = "No transcript files found."
+            
+    return audio_files, transcript_files, transcript_msg
 
 def parse_transcripts(transcript_files):
     """
@@ -122,7 +137,8 @@ def main():
     args = parser.parse_args()
     
     print(f"Searching for data in: {args.data_dir}...")
-    audio_files, transcript_files = find_librispeech_data(args.data_dir)
+    audio_files, transcript_files, transcript_msg = find_librispeech_data(args.data_dir)
+    print(transcript_msg)
     print(f"Found {len(audio_files)} audio files and {len(transcript_files)} transcript files.")
     
     print("Parsing transcripts...")
@@ -133,6 +149,7 @@ def main():
     matched_samples, missing_transcripts, missing_audio, unexpected_sr = match_and_validate(audio_files, transcripts)
     
     print("\n--- VALIDATION SUMMARY ---")
+    print(transcript_msg)
     print(f"Total audio files: {len(audio_files)}")
     print(f"Total transcript entries: {len(transcripts)}")
     print(f"Successfully matched samples: {len(matched_samples)}")
