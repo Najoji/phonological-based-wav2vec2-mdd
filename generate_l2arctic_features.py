@@ -1,5 +1,6 @@
 import csv
 import os
+import traceback
 from target_generation import load_phoneme_mapping, generate_feature_targets, FEATURE_GROUPS
 
 def generate_features():
@@ -77,12 +78,13 @@ def generate_features():
                 output_rows.append(out_row)
                 valid_processed += 1
                     
-            except ValueError as e:
+            except Exception as e:
                 failed_generations += 1
-                print(f"Validation failed for utterance {row['utterance_id']}: {e}")
-                if "not found in the mapping CSV" in str(e):
-                    phone = str(e).split("'")[1]
-                    unsupported_phones.add(phone)
+                print(f"\n--- VALIDATION FAILED FOR UTTERANCE: {row['utterance_id']} ---")
+                print(f"Exception Type: {type(e).__name__}")
+                print(f"Exception Message: {e}")
+                traceback.print_exc()
+                print("----------------------------------------------------------\n")
                     
     print(f"Saving output to {output_csv}...")
     with open(output_csv, 'w', newline='', encoding='utf-8') as f:
