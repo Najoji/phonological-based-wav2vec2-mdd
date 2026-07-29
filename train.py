@@ -1,6 +1,7 @@
 import os
 import sys
 import argparse
+import time
 import torch
 import torch.optim as optim
 from torch.utils.data import DataLoader
@@ -33,16 +34,19 @@ def parse_args():
     
     return parser.parse_args()
 
-def save_checkpoint(model, optimizer, epoch, train_loss, val_loss, config, filepath):
+def save_checkpoint(model, optimizer, epoch, train_loss, val_loss, config, filepath, scheduler=None):
     os.makedirs(os.path.dirname(filepath), exist_ok=True)
-    torch.save({
+    state = {
         'epoch': epoch,
         'model_state_dict': model.state_dict(),
         'optimizer_state_dict': optimizer.state_dict(),
         'train_loss': train_loss,
         'val_loss': val_loss,
         'config': vars(config)
-    }, filepath)
+    }
+    if scheduler is not None:
+        state['scheduler_state_dict'] = scheduler.state_dict()
+    torch.save(state, filepath)
 
 def run_sanity_check(args, model, processor, criterion, device):
     print("\n===== GPU/REAL-DATA SANITY CHECK =====")
@@ -125,6 +129,18 @@ def main():
         print(f"GPU name: {torch.cuda.get_device_name(0)}")
         
     # 2. Initialization
+    print("\n===== TRAINING CONFIGURATION =====")
+    print(f"Device: {device}")
+    if torch.cuda.is_available():
+        print(f"GPU: {torch.cuda.get_device_name(0)}")
+    print(f"Train manifest: {args.train_manifest}")
+    print(f"Validation manifest: {args.val_manifest}")
+    print(f"Batch size: {args.batch_size}")
+    print(f"Epochs: {args.epochs}")
+    print(f"Learning rate: {args.learning_rate}")
+    print(f"Number of workers: {args.num_workers}")
+    print(f"Output directory: {args.output_dir}")
+    
     print("\nLoading processor and model...")
     processor = Wav2Vec2Processor.from_pretrained("facebook/wav2vec2-base")
     model = MispronunciationModel("facebook/wav2vec2-base")
@@ -137,6 +153,11 @@ def main():
     model.wav2vec2.feature_extractor._freeze_parameters()
     
     model.to(device)
+    
+    trainable_params_count = sum(p.numel() for p in model.parameters() if p.requires_grad)
+    total_params_count = sum(p.numel() for p in model.parameters())
+    print(f"Trainable parameters: {trainable_params_count:,}")
+    print(f"Total parameters: {total_params_count:,}")
     
     # Initialize SCTC-SB criterion
     print("Loading SCTC-SB criterion...")
@@ -154,6 +175,8 @@ def main():
     print("\nLoading datasets...")
     train_dataset = SpeechDataset(args.train_manifest)
     val_dataset = SpeechDataset(args.val_manifest)
+    print(f"\nTraining samples: {len(train_dataset)}")
+    print(f"Validation samples: {len(val_dataset)}")
     
     collate_fn = SpeechCollateFn(processor)
     train_loader = DataLoader(train_dataset, batch_size=args.batch_size, shuffle=True, 
@@ -176,6 +199,10 @@ def main():
         checkpoint = torch.load(args.resume, map_location=device)
         model.load_state_dict(checkpoint['model_state_dict'])
         optimizer.load_state_dict(checkpoint['optimizer_state_dict'])
+        if 'scheduler_state_dict' in checkpoint:
+            scheduler.load_state_dict(checkpoint['scheduler_state_dict'])
+        else:
+            print("Warning: Scheduler state not found in checkpoint. Starting fresh for scheduler.")
         start_epoch = checkpoint['epoch'] + 1
         best_val_loss = checkpoint.get('val_loss', float('inf'))
         print(f"Resumed at epoch {start_epoch}")
@@ -184,10 +211,18 @@ def main():
     print("\nStarting Training...")
     os.makedirs(args.output_dir, exist_ok=True)
     
+    history_file = os.path.join(args.output_dir, "training_history.csv")
+    if not args.resume or not os.path.exists(history_file):
+        with open(history_file, "w", encoding="utf-8") as f:
+            f.write("epoch,train_loss,val_loss,learning_rate,epoch_time_seconds\n")
+    
     for epoch in range(start_epoch, args.epochs + 1):
+        epoch_start_time = time.time()
         model.train()
         total_train_loss = 0.0
         train_batches = 0
+        skipped_train_batches = 0
+        skipped_val_batches = 0
         
         for batch_idx, batch in enumerate(train_loader):
             input_values = batch['input_values'].to(device)
@@ -210,6 +245,7 @@ def main():
             if not torch.isfinite(loss):
                 print(f"\nWARNING: Non-finite loss detected in batch {batch_idx}! Utterances: {batch['utterance_ids']}")
                 print("Skipping this batch to maintain stability.")
+                skipped_train_batches += 1
                 continue
                 
             loss.backward()
@@ -222,7 +258,8 @@ def main():
             train_batches += 1
             
             if batch_idx % 10 == 0:
-                print(f"Epoch {epoch} | Batch {batch_idx}/{len(train_loader)} | Loss: {loss.item():.4f}")
+                current_lr = optimizer.param_groups[0]['lr']
+                print(f"Epoch {epoch} | Batch {batch_idx}/{len(train_loader)} | Loss: {loss.item():.4f} | LR: {current_lr:.8f}")
                 
         avg_train_loss = total_train_loss / max(1, train_batches)
         
@@ -250,24 +287,41 @@ def main():
                 if torch.isfinite(loss):
                     total_val_loss += loss.item()
                     val_batches += 1
+                else:
+                    skipped_val_batches += 1
                     
         avg_val_loss = total_val_loss / max(1, val_batches)
         
         # Scheduler step
         scheduler.step()
         
-        print(f"=== Epoch {epoch} Summary ===")
-        print(f"Train Loss: {avg_train_loss:.4f} | Val Loss: {avg_val_loss:.4f}")
+        epoch_duration = time.time() - epoch_start_time
+        current_lr = optimizer.param_groups[0]['lr']
+        
+        print(f"\n===== EPOCH {epoch} SUMMARY =====")
+        print(f"Train Loss: {avg_train_loss:.4f}")
+        print(f"Validation Loss: {avg_val_loss:.4f}")
+        print(f"Learning Rate: {current_lr:.8f}")
+        print(f"Best Validation Loss: {min(avg_val_loss, best_val_loss):.4f}")
+        print(f"Epoch Time: {epoch_duration / 60.0:.2f} minutes")
+        print(f"Skipped non-finite training batches: {skipped_train_batches}")
+        print(f"Skipped non-finite validation batches: {skipped_val_batches}")
         
         # 8. Checkpoint Saving
         latest_path = os.path.join(args.output_dir, "checkpoint_latest.pt")
-        save_checkpoint(model, optimizer, epoch, avg_train_loss, avg_val_loss, args, latest_path)
+        save_checkpoint(model, optimizer, epoch, avg_train_loss, avg_val_loss, args, latest_path, scheduler)
         
         if avg_val_loss < best_val_loss:
             best_val_loss = avg_val_loss
             best_path = os.path.join(args.output_dir, "checkpoint_best.pt")
-            save_checkpoint(model, optimizer, epoch, avg_train_loss, avg_val_loss, args, best_path)
-            print("Saved new best checkpoint.")
+            save_checkpoint(model, optimizer, epoch, avg_train_loss, avg_val_loss, args, best_path, scheduler)
+            print("\nNEW BEST MODEL")
+        else:
+            print("\nBest model remains from an earlier epoch.")
+            
+        # Append to history
+        with open(history_file, "a", encoding="utf-8") as f:
+            f.write(f"{epoch},{avg_train_loss:.4f},{avg_val_loss:.4f},{current_lr:.8f},{epoch_duration:.2f}\n")
             
 if __name__ == "__main__":
     main()

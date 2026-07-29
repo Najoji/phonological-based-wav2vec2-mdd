@@ -59,13 +59,11 @@ class MispronunciationModel(nn.Module):
         # 2. Extract the hidden representation
         # 'last_hidden_state' has shape: [batch_size, time_steps, hidden_size]
         hidden_states = outputs.last_hidden_state
-        print(f"Shape of wav2vec2 hidden representation: {hidden_states.shape}")
         
         # 3. Pass the hidden states through our linear classification layer
         # The linear layer operates on the last dimension.
         # Shape goes from [batch_size, time_steps, hidden_size] -> [batch_size, time_steps, 71]
         logits = self.classifier(hidden_states)
-        print(f"Shape of final logits: {logits.shape}")
         
         return logits
 
