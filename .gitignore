@@ -1,3 +1,25 @@
+# Environments
+env/
+venv/
+.env
+
+# Python compilation
 __pycache__/
 *.pyc
-.env
+*.pyo
+
+# Models and checkpoints
+*.pt
+*.pth
+checkpoints/
+outputs/
+
+# VS Code
+.vscode/
+
+# Ignore local datasets and generated manifests if they contain absolute paths
+*.csv
+!phonological_attributes_v12.csv
+
+# Ignore scratch files
+scratch/

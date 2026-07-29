@@ -1,0 +1,7 @@
+torch>=2.2.0
+torchaudio
+transformers
+datasets
+soundfile
+numpy
+pandas

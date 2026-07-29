@@ -118,6 +118,7 @@ class SCTCSBLoss(nn.Module):
             # Check if target_dict[feat] is a list of lists (batch) or a single list
             if len(target_dict[feat]) > 0 and isinstance(target_dict[feat][0], list):
                 # Batched
+                assert len(target_dict[feat]) == B, f"Expected {B} target sequences for feature {feat}, got {len(target_dict[feat])}"
                 batch_targets = []
                 target_lengths = []
                 for seq in target_dict[feat]:
@@ -125,13 +126,14 @@ class SCTCSBLoss(nn.Module):
                     batch_targets.append(encoded_seq)
                     target_lengths.append(len(encoded_seq))
                     assert len(encoded_seq) <= T, f"Target length {len(encoded_seq)} > input length {T}"
-                targets_tensor = torch.cat(batch_targets)
-                target_lengths = torch.tensor(target_lengths, dtype=torch.long)
+                targets_tensor = torch.cat(batch_targets).to(logits.device)
+                target_lengths = torch.tensor(target_lengths, dtype=torch.long, device=logits.device)
             else:
                 # Single item batch
+                assert B == 1, f"Received single target sequence for feature {feat} but batch size is {B}"
                 encoded_seq = encode_feature_targets(target_dict[feat])
-                targets_tensor = encoded_seq
-                target_lengths = torch.tensor([len(encoded_seq)], dtype=torch.long)
+                targets_tensor = encoded_seq.to(logits.device)
+                target_lengths = torch.tensor([len(encoded_seq)], dtype=torch.long, device=logits.device)
                 assert len(encoded_seq) <= T, f"Target length {len(encoded_seq)} > input length {T}"
                 
             # 2. Extract per-feature logits: [B, T, 3]
