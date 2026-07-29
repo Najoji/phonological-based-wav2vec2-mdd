@@ -93,17 +93,14 @@ def generate_features():
         writer.writerows(output_rows)
         
     print("\n===== TIMIT FEATURE GENERATION REPORT =====")
-    print(f"Total utterances in manifest: {total_utterances}")
-    print(f"Invalid/OOV utterances skipped: {invalid_skipped}")
-    print(f"Successfully generated 35-feature targets: {valid_processed}")
-    print(f"Feature-generation failures: {failed_generations}")
+    print(f"Total utterances: {total_utterances}")
+    print(f"Successful utterances: {valid_processed}")
+    print(f"Failed utterances: {invalid_skipped + failed_generations}")
     print(f"Total neutral '0' states: {total_neutral_states}")
     
     if total_neutral_states > 0:
-        print(f"Features containing neutral states: {', '.join(sorted(features_with_neutral))}")
         print(f"Phones producing neutral states: {', '.join(sorted(phones_with_neutral))}")
-    else:
-        print("Features containing neutral states: None")
+        print(f"Features containing neutral states: {', '.join(sorted(features_with_neutral))}")
     
     if unsupported_phones:
         print(f"Unsupported phones encountered: {', '.join(sorted(unsupported_phones))}")

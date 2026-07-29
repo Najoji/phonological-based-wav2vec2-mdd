@@ -9,7 +9,7 @@ except ImportError:
     sf = None
     print("Warning: 'soundfile' package is not installed. Audio inspection will fail. Please run: pip install soundfile")
 
-from timit_phone_mapping import load_valid_csv_phones, normalize_timit_phone
+from timit_phone_mapping import load_valid_csv_phones, normalize_timit_phone, TIMIT_SILENCE
 
 def find_timit_data(data_dir):
     """
@@ -158,6 +158,7 @@ def main():
         'test_count': 0,
         'q_occurrences': 0,
         'q_removed': 0,
+        'silence_removed': 0,
         'valid_utterances': 0,
         'invalid_utterances': 0,
         'unresolved_phones': set()
@@ -211,6 +212,8 @@ def main():
                 removed_phones.append(p)
                 if p == 'q':
                     metrics['q_removed'] += 1
+                elif p in TIMIT_SILENCE:
+                    metrics['silence_removed'] += 1
             elif action in ['DIRECT', 'REDUCED', 'SILENCE']:
                 normalized_phones.append(result)
                 # Final validation against CSV just to be strictly safe
@@ -261,6 +264,7 @@ def main():
     print(f"TEST utterances: {metrics['test_count']}")
     print(f"q occurrences: {metrics['q_occurrences']}")
     print(f"removed q occurrences: {metrics['q_removed']}")
+    print(f"removed silence occurrences: {metrics['silence_removed']}")
     print(f"Valid normalized utterances: {metrics['valid_utterances']}")
     print(f"Invalid utterances: {metrics['invalid_utterances']}")
     

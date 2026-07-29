@@ -69,11 +69,7 @@ def normalize_timit_phone(phone, valid_csv_phones):
             
     # 3. SILENCE: Pauses and closures
     if phone in TIMIT_SILENCE:
-        sil_phone = TIMIT_SILENCE[phone]
-        if sil_phone in valid_csv_phones:
-            return 'SILENCE', sil_phone
-        else:
-            return 'UNRESOLVED', phone
+        return 'REMOVED', '-'
             
     # 4. REMOVED: Glottal stops (q) are conventionally discarded
     if phone == 'q':
