@@ -9,7 +9,14 @@ L2ARCTIC_SILENCE = {'sil', 'sp', 'spn', 'pau'}
 
 def analyze_phones(data_dir, csv_path):
     root_path = Path(data_dir)
-    textgrid_files = list(root_path.rglob("*.TextGrid"))
+    all_textgrid_files = list(root_path.rglob("*.TextGrid"))
+    textgrid_files = []
+    annotation_textgrids = 0
+    for tg in all_textgrid_files:
+        if tg.parent.name == 'textgrid':
+            textgrid_files.append(tg)
+        elif tg.parent.name == 'annotation':
+            annotation_textgrids += 1
     
     # 1. Parse CSV Inventory
     valid_csv_phones = set()
@@ -20,6 +27,7 @@ def analyze_phones(data_dir, csv_path):
 
     metrics = {
         'total_textgrids': len(textgrid_files),
+        'annotation_textgrids_ignored': annotation_textgrids,
         'parsed_textgrids': 0,
         'missing_phones_tier': 0,
         'total_intervals': 0,
@@ -65,7 +73,8 @@ def analyze_phones(data_dir, csv_path):
             unknown_phones.append(np)
 
     print("\n===== L2-ARCTIC PHONE ANALYSIS REPORT =====")
-    print(f"Total TextGrid files: {metrics['total_textgrids']}")
+    print(f"Canonical TextGrid files discovered: {metrics['total_textgrids']}")
+    print(f"Annotation TextGrid files excluded: {metrics['annotation_textgrids_ignored']}")
     print(f"Successfully parsed TextGrids: {metrics['parsed_textgrids']}")
     print(f"TextGrids missing 'phones' tier: {metrics['missing_phones_tier']}")
     print(f"Total phone intervals: {metrics['total_intervals']}")

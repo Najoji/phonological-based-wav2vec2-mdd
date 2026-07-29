@@ -30,7 +30,15 @@ def extract_metadata_from_path(file_path):
 def find_and_pair_data(data_dir):
     root_path = Path(data_dir)
     wav_files = list(root_path.rglob("*.wav"))
-    tg_files = list(root_path.rglob("*.TextGrid"))
+    all_tg_files = list(root_path.rglob("*.TextGrid"))
+    
+    tg_files = []
+    annotation_textgrids = 0
+    for tg in all_tg_files:
+        if tg.parent.name == 'textgrid':
+            tg_files.append(tg)
+        elif tg.parent.name == 'annotation':
+            annotation_textgrids += 1
     
     utterances = {}
     
@@ -55,7 +63,7 @@ def find_and_pair_data(data_dir):
                 'tg_path': str(tg_path)
             }
             
-    return utterances
+    return utterances, annotation_textgrids
 
 def load_valid_csv_phones(csv_path):
     valid_phones = set()
@@ -73,7 +81,7 @@ def main():
     args = parser.parse_args()
     
     print(f"Scanning for L2-ARCTIC data in: {args.data_dir}...")
-    utterances = find_and_pair_data(args.data_dir)
+    utterances, annotation_textgrids = find_and_pair_data(args.data_dir)
     print(f"Found {len(utterances)} total potential utterances.")
     
     try:
@@ -87,6 +95,7 @@ def main():
     metrics = {
         'total_audio': 0,
         'total_textgrids': 0,
+        'annotation_textgrids_ignored': annotation_textgrids,
         'matched': 0,
         'missing_tg': 0,
         'missing_wav': 0,
@@ -188,7 +197,8 @@ def main():
             
     print("\n===== L2-ARCTIC PREPROCESSING REPORT =====")
     print(f"Audio files found: {metrics['total_audio']}")
-    print(f"TextGrid files found: {metrics['total_textgrids']}")
+    print(f"Canonical TextGrid files: {metrics['total_textgrids']}")
+    print(f"Annotation TextGrid files ignored for target generation: {metrics['annotation_textgrids_ignored']}")
     print(f"Matched WAV/TextGrid pairs: {metrics['matched']}")
     print(f"Missing TextGrids: {metrics['missing_tg']}")
     print(f"Missing WAV files: {metrics['missing_wav']}")
